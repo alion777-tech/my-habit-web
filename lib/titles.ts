@@ -85,6 +85,7 @@ export const TITLE_DEFINITIONS: TitleDefinition[] = [
         bonusPoints: 3650,
         check: (s) => (s.loginDays || 0) >= 365
     },
+<<<<<<< HEAD
     {
         id: "login_1095",
         name: "3年ログイン継続",
@@ -109,6 +110,8 @@ export const TITLE_DEFINITIONS: TitleDefinition[] = [
         bonusPoints: 36500,
         check: (s) => (s.loginDays || 0) >= 3650
     },
+=======
+>>>>>>> parent of ced279b (CODEX UP)
 
     // pt系
     {
@@ -347,9 +350,9 @@ export const TITLE_DEFINITIONS: TitleDefinition[] = [
         id: "login_streak_90",
         name: "3ヶ月皆勤",
         category: "hidden",
-        conditionDescription: "累計90日ログイン",
+        conditionDescription: "90日連続ログイン",
         bonusPoints: 1000,
-        check: (s) => (s.loginDays || 0) >= 90
+        check: (s) => (s.continuousLoginDays || 0) >= 90
     },
     {
         id: "anniversary_1",
