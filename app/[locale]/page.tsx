@@ -45,6 +45,8 @@ import LanguageSwitcher from "@/app/components/LanguageSwitcher";
 
 export default function Home() {
   const isDev = process.env.NODE_ENV === "development";
+  const isPointTitleFlowDebugEnabled = true;
+  const pointTitleFlowDebugVersion = "pwa-debug-2026-07-05-1";
   const t = useTranslations();
   const th = useTranslations("Habit");
   const tc = useTranslations("Common");
@@ -157,6 +159,18 @@ export default function Home() {
       // （handleAwardTitlesの再実行はisSavingTitlesフラグで防ぐ）
       try {
         if (data) {
+          if (isPointTitleFlowDebugEnabled) {
+            console.groupCollapsed("[PointTitleFlow] Firestore -> profile raw");
+            console.log("debugVersion", pointTitleFlowDebugVersion);
+            console.log("nodeEnv", process.env.NODE_ENV);
+            console.log("uid", uid);
+            console.log("earnedTitles(raw)", data.earnedTitles);
+            console.log("bonusPoints(raw/titleBonusPoints source)", data.bonusPoints);
+            console.log("stats(raw)", data.stats);
+            console.log("totalPoints(raw legacy/profile)", data.totalPoints);
+            console.groupEnd();
+          }
+
           let lastLoginAt = data.lastLoginAt;
           if (uid) {
             try {
@@ -182,6 +196,16 @@ export default function Home() {
             lastLoginAt: lastLoginAt ?? null,
           };
 
+          if (isPointTitleFlowDebugEnabled) {
+            console.groupCollapsed("[PointTitleFlow] profile normalized");
+            console.log("debugVersion", pointTitleFlowDebugVersion);
+            console.log("profile.earnedTitles(normalized)", p.earnedTitles);
+            console.log("profile.bonusPoints(normalized/titleBonusPoints source)", p.bonusPoints);
+            console.log("profile.stats(normalized)", p.stats);
+            console.log("profile.totalPoints(normalized legacy/profile)", p.totalPoints);
+            console.groupEnd();
+          }
+
           setProfile(prev => {
             const merged = { ...prev, ...p };
             if (p.name === "" && prev.name !== "") merged.name = prev.name;
@@ -190,8 +214,20 @@ export default function Home() {
           });
           // earnedTitlesは常にFirestoreの最新値で同期（保存後のコールバックも含む）
           setEarnedTitles(p.earnedTitles);
+          if (isPointTitleFlowDebugEnabled) {
+            console.groupCollapsed("[PointTitleFlow] profile -> earnedTitles state");
+            console.log("debugVersion", pointTitleFlowDebugVersion);
+            console.log("setEarnedTitles(value)", p.earnedTitles);
+            console.groupEnd();
+          }
           // ref も同期（handleAwardTitles で依存配列を使わずに参照するため）
           earnedTitlesRef.current = p.earnedTitles;
+          if (isPointTitleFlowDebugEnabled) {
+            console.groupCollapsed("[PointTitleFlow] profile -> earnedTitles ref");
+            console.log("debugVersion", pointTitleFlowDebugVersion);
+            console.log("earnedTitlesRef.current(value)", earnedTitlesRef.current);
+            console.groupEnd();
+          }
           // ✅ Firestoreから実際のデータが届いた → 称号判定を解禁
           isProfileLoaded.current = true;
         } else {
@@ -527,6 +563,24 @@ export default function Home() {
 
   const level = Math.floor(totalPoint / 100) + 1;
 
+  useEffect(() => {
+    if (!isPointTitleFlowDebugEnabled) return;
+    console.groupCollapsed("[PointTitleFlow] point calculation -> display");
+    console.log("debugVersion", pointTitleFlowDebugVersion);
+    console.log("nodeEnv", process.env.NODE_ENV);
+    console.log("habitPoints(read from habits[].point)", habitPoints);
+    console.log("goalBonusPoints(calculated from done goals)", goalBonusPoints);
+    console.log("titleBonusPoints(read from profile.bonusPoints)", titleBonusPoints);
+    console.log("totalPoint(displayed)", totalPoint);
+    console.log("level(displayed)", level);
+    console.log("habits count", habits.length);
+    console.log("done goals count", goals.filter(g => g.done).length);
+    console.log("profile.bonusPoints(source)", profile.bonusPoints);
+    console.log("earnedTitles state(display source for TitleView)", earnedTitles);
+    console.log("earnedTitles ref(award source)", earnedTitlesRef.current);
+    console.groupEnd();
+  }, [isPointTitleFlowDebugEnabled, pointTitleFlowDebugVersion, habitPoints, goalBonusPoints, titleBonusPoints, totalPoint, level, habits.length, goals, profile.bonusPoints, earnedTitles]);
+
   // 🏅 称号獲得処理
   const handleAwardTitles = useCallback(async () => {
     // ガード: uid未設定 / ロード中 / プロフィール未受信 / 保存中
@@ -559,6 +613,16 @@ export default function Home() {
       firstLoginAt: profile.firstLoginAt ?? null,
     };
 
+    if (isPointTitleFlowDebugEnabled) {
+      console.groupCollapsed("[PointTitleFlow] title award check input");
+      console.log("debugVersion", pointTitleFlowDebugVersion);
+      console.log("dbEarnedTitles(read from ref)", dbEarnedTitles);
+      console.log("existingTitleBonus(recalculated from dbEarnedTitles)", totalTitleBonus);
+      console.log("correctedStats(used by title checks)", correctedStats);
+      console.log("totalPoint passed into checks", totalPoint);
+      console.groupEnd();
+    }
+
     TITLE_DEFINITIONS.forEach(t => {
       if (!dbEarnedTitles.includes(t.id) && t.check(correctedStats)) {
         newTitles.push(t.id);
@@ -573,6 +637,16 @@ export default function Home() {
       JSON.stringify(newTitles.slice().sort()) ===
       JSON.stringify(dbEarnedTitles.slice().sort());
 
+    if (isPointTitleFlowDebugEnabled) {
+      console.groupCollapsed("[PointTitleFlow] title award check result");
+      console.log("debugVersion", pointTitleFlowDebugVersion);
+      console.log("newTitles(calculated)", newTitles);
+      console.log("sameTitles", sameTitles);
+      console.log("earnedAny", earnedAny);
+      console.log("totalTitleBonus(calculated)", totalTitleBonus);
+      console.groupEnd();
+    }
+
     if (!sameTitles) {
       if (earnedAny) playCharing();
 
@@ -582,6 +656,13 @@ export default function Home() {
       earnedTitlesRef.current = newTitles;
       try {
         setEarnedTitles(newTitles);
+        if (isPointTitleFlowDebugEnabled) {
+          console.groupCollapsed("[PointTitleFlow] saving title result");
+          console.log("debugVersion", pointTitleFlowDebugVersion);
+          console.log("saveUserProfile.earnedTitles", newTitles);
+          console.log("saveUserProfile.bonusPoints", totalTitleBonus);
+          console.groupEnd();
+        }
         await saveUserProfile(uid, {
           earnedTitles: newTitles,
           bonusPoints: totalTitleBonus
@@ -600,7 +681,7 @@ export default function Home() {
       }
     }
   // ✅ profile.earnedTitles を依存配列から除外（ref で管理するためループしない）
-  }, [uid, isLoading, profile.stats, profile.firstLoginAt, totalPoint, habits.length, goals.length]);
+  }, [uid, isLoading, profile.stats, profile.firstLoginAt, totalPoint, habits.length, goals.length, isPointTitleFlowDebugEnabled, pointTitleFlowDebugVersion]);
 
   // 🏅 称号の自動判定と獲得
   useEffect(() => {
@@ -614,8 +695,15 @@ export default function Home() {
     if (Array.isArray(profile.earnedTitles)) {
       earnedTitlesRef.current = profile.earnedTitles;
       setEarnedTitles(profile.earnedTitles);
+      if (isPointTitleFlowDebugEnabled) {
+        console.groupCollapsed("[PointTitleFlow] profile.earnedTitles -> state/ref sync");
+        console.log("debugVersion", pointTitleFlowDebugVersion);
+        console.log("profile.earnedTitles", profile.earnedTitles);
+        console.log("earnedTitlesRef.current", earnedTitlesRef.current);
+        console.groupEnd();
+      }
     }
-  }, [profile.earnedTitles]);
+  }, [profile.earnedTitles, isPointTitleFlowDebugEnabled, pointTitleFlowDebugVersion]);
 
 
   // 🔹 利用制限チェック用

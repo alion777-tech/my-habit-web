@@ -70,6 +70,23 @@ export default async function RootLayout({
                 window.addEventListener('load', function() {
                   navigator.serviceWorker.register('/sw.js').then(function(registration) {
                     console.log('ServiceWorker registration successful with scope: ', registration.scope);
+                    console.groupCollapsed('[PointTitleFlow] service worker/cache status');
+                    console.log('debugVersion', 'pwa-debug-2026-07-05-1');
+                    console.log('controller.scriptURL', navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL);
+                    console.log('registration.scope', registration.scope);
+                    console.log('registration.installing.scriptURL', registration.installing && registration.installing.scriptURL);
+                    console.log('registration.waiting.scriptURL', registration.waiting && registration.waiting.scriptURL);
+                    console.log('registration.active.scriptURL', registration.active && registration.active.scriptURL);
+                    if (window.caches && caches.keys) {
+                      caches.keys().then(function(keys) {
+                        console.log('[PointTitleFlow] cacheStorage.keys', keys);
+                      }).catch(function(error) {
+                        console.log('[PointTitleFlow] cacheStorage.keys error', error);
+                      });
+                    } else {
+                      console.log('cacheStorage.keys', 'unavailable');
+                    }
+                    console.groupEnd();
                     
                     // Listen for updates
                     registration.addEventListener('updatefound', () => {
