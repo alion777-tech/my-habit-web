@@ -82,6 +82,9 @@ export default function Home() {
   // isSavingTitles: 称号保存処理中かどうか（再エントリー防止）
   const isProfileLoaded = useRef(false);
   const isSavingTitles = useRef(false);
+  // earnedTitlesRef: profile.earnedTitles を ref で追跡
+  // → useCallback 依存配列に含めると onSnapshot→再実行ループが発生するため ref で管理
+  const earnedTitlesRef = useRef<string[]>([]);
 
   const playCharing = () => {
     try {
@@ -187,6 +190,8 @@ export default function Home() {
           });
           // earnedTitlesは常にFirestoreの最新値で同期（保存後のコールバックも含む）
           setEarnedTitles(p.earnedTitles);
+          // ref も同期（handleAwardTitles で依存配列を使わずに参照するため）
+          earnedTitlesRef.current = p.earnedTitles;
           // ✅ Firestoreから実際のデータが届いた → 称号判定を解禁
           isProfileLoaded.current = true;
         } else {
@@ -195,6 +200,7 @@ export default function Home() {
             if (p) {
               setProfile(p);
               setEarnedTitles(p.earnedTitles);
+              earnedTitlesRef.current = p.earnedTitles;
               isProfileLoaded.current = true;
             }
           }
@@ -523,23 +529,19 @@ export default function Home() {
 
   // 🏅 称号獲得処理
   const handleAwardTitles = useCallback(async () => {
-    // ✅ 三重ガード:
-    // 1. uid未設定 or ローディング中はスキップ
-    // 2. Firestoreから実際のプロフィールデータが届いていない場合はスキップ
-    //    （空配列で初期化された状態で動くと全称号を「未獲得」と誤判定する）
-    // 3. 称号保存処理中の再エントリーをブロック（FirestoreのonSnapshot→再実行ループを防ぐ）
+    // ガード: uid未設定 / ロード中 / プロフィール未受信 / 保存中
     if (!uid || isLoading) return;
     if (!isProfileLoaded.current) return;
     if (isSavingTitles.current) return;
 
     const s = profile.stats || {};
 
-    // DB側の profile.earnedTitles を唯一の基準とする
-    const dbEarnedTitles: string[] = Array.isArray(profile.earnedTitles) ? [...profile.earnedTitles] : [];
+    // ✅ earnedTitles は ref から読む（依存配列に含めるとonSnapshot→再実行ループが発生する）
+    const dbEarnedTitles: string[] = [...earnedTitlesRef.current];
     const newTitles: string[] = [...dbEarnedTitles];
     let totalTitleBonus = 0;
 
-    // 既存の称号のポイントも再計算（整合性確保）
+    // 既存の称号ポイントを再計算
     TITLE_DEFINITIONS.forEach(t => {
       if (dbEarnedTitles.includes(t.id)) {
         totalTitleBonus += t.bonusPoints;
@@ -566,7 +568,7 @@ export default function Home() {
       }
     });
 
-    // DB側と新しいリストが異なる場合のみ更新
+    // DB側と変わりがない場合はスキップ
     const sameTitles =
       JSON.stringify(newTitles.slice().sort()) ===
       JSON.stringify(dbEarnedTitles.slice().sort());
@@ -574,38 +576,43 @@ export default function Home() {
     if (!sameTitles) {
       if (earnedAny) playCharing();
 
-      // ✅ 保存前にフラグをセット → subscribeProfileのonSnapshotが発火しても再実行しない
+      // 保存前にフラグをセット（onSnapshot が来ても再実行しない）
       isSavingTitles.current = true;
+      // ref も先に更新（次の onSnapshot で古い値を読まないように）
+      earnedTitlesRef.current = newTitles;
       try {
         setEarnedTitles(newTitles);
-        // bonusPoints は「称号の合計」として上書き保存
         await saveUserProfile(uid, {
           earnedTitles: newTitles,
           bonusPoints: totalTitleBonus
         });
-        // ローカルも更新
         setProfile(prev => ({
           ...prev,
           earnedTitles: newTitles,
           bonusPoints: totalTitleBonus
         }));
+      } catch (e) {
+        // 失敗した場合は ref を元に戻す
+        earnedTitlesRef.current = dbEarnedTitles;
+        console.error("[handleAwardTitles] save failed:", e);
       } finally {
-        // ✅ 保存完了後にフラグを解除
         isSavingTitles.current = false;
       }
     }
-  }, [uid, isLoading, profile.stats, profile.earnedTitles, profile.firstLoginAt, totalPoint, habits.length, goals.length]);
+  // ✅ profile.earnedTitles を依存配列から除外（ref で管理するためループしない）
+  }, [uid, isLoading, profile.stats, profile.firstLoginAt, totalPoint, habits.length, goals.length]);
 
   // 🏅 称号の自動判定と獲得
   useEffect(() => {
     handleAwardTitles();
   }, [handleAwardTitles]);
 
-  // 🔄 profile.earnedTitles (Firestoreから更新) → earnedTitles state に同期
-  // 称号保存中(isSavingTitles)のときはスキップして自分自身で設定した値を維持
+  // 🔄 profile.earnedTitles が変化したら ref と state を同期
+  // （isSavingTitles 中は自分の保存なので ref は既に更新済み、スキップ）
   useEffect(() => {
     if (isSavingTitles.current) return;
     if (Array.isArray(profile.earnedTitles)) {
+      earnedTitlesRef.current = profile.earnedTitles;
       setEarnedTitles(profile.earnedTitles);
     }
   }, [profile.earnedTitles]);
