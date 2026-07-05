@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   collection,
   onSnapshot,
@@ -77,6 +77,12 @@ export default function Home() {
   const [isLoading, setIsLoading] = useState(true);
   const [isAnonymous, setIsAnonymous] = useState(false);
 
+  // 🔒 称号ループ防止フラグ
+  // isProfileLoaded: Firestoreから実際のプロフィールデータが届いたかどうか
+  // isSavingTitles: 称号保存処理中かどうか（再エントリー防止）
+  const isProfileLoaded = useRef(false);
+  const isSavingTitles = useRef(false);
+
   const playCharing = () => {
     try {
       const audio = new Audio("https://assets.mixkit.co/active_storage/sfx/2013/2013-preview.mp3");
@@ -140,8 +146,12 @@ export default function Home() {
   useEffect(() => {
     console.log("[ProfileSync] starting subscription for uid:", uid);
     setIsLoading(true);
+    // uidが変わったらリロード済みフラグをリセット
+    isProfileLoaded.current = false;
 
     const unsub = subscribeProfile(uid, async (data) => {
+      // 称号保存中に来たFirestoreのコールバックは、earnedTitlesだけをマージして終了
+      // （handleAwardTitlesの再実行はisSavingTitlesフラグで防ぐ）
       try {
         if (data) {
           let lastLoginAt = data.lastLoginAt;
@@ -175,13 +185,17 @@ export default function Home() {
             if (p.gender === "" && prev.gender !== "") merged.gender = prev.gender;
             return merged;
           });
+          // earnedTitlesは常にFirestoreの最新値で同期（保存後のコールバックも含む）
           setEarnedTitles(p.earnedTitles);
+          // ✅ Firestoreから実際のデータが届いた → 称号判定を解禁
+          isProfileLoaded.current = true;
         } else {
           if (uid) {
             const p = await getUserProfile(uid);
             if (p) {
               setProfile(p);
               setEarnedTitles(p.earnedTitles);
+              isProfileLoaded.current = true;
             }
           }
         }
@@ -509,12 +523,18 @@ export default function Home() {
 
   // 🏅 称号獲得処理
   const handleAwardTitles = useCallback(async () => {
+    // ✅ 三重ガード:
+    // 1. uid未設定 or ローディング中はスキップ
+    // 2. Firestoreから実際のプロフィールデータが届いていない場合はスキップ
+    //    （空配列で初期化された状態で動くと全称号を「未獲得」と誤判定する）
+    // 3. 称号保存処理中の再エントリーをブロック（FirestoreのonSnapshot→再実行ループを防ぐ）
     if (!uid || isLoading) return;
+    if (!isProfileLoaded.current) return;
+    if (isSavingTitles.current) return;
+
     const s = profile.stats || {};
 
-    // ✅ 修正: DB側の profile.earnedTitles を唯一の基準とする
-    // earnedTitles(ローカルState)はFirestore更新後に非同期で変わるため、
-    // 両方を依存に持つと重複アラートのループが発生する
+    // DB側の profile.earnedTitles を唯一の基準とする
     const dbEarnedTitles: string[] = Array.isArray(profile.earnedTitles) ? [...profile.earnedTitles] : [];
     const newTitles: string[] = [...dbEarnedTitles];
     let totalTitleBonus = 0;
@@ -528,21 +548,16 @@ export default function Home() {
 
     let earnedAny = false;
 
-    // ✅ 修正: loginDays / firstLoginAt を correctedStats に明示的に引き継ぐ
-    // ログイン日数の更新はこの関数とは別の useEffect で行われるため、
-    // s（profile.stats）からそのまま引き継いで補正する
     const correctedStats = {
       ...s,
       totalPoints: totalPoint,
       habitsCreatedCount: Math.max(s.habitsCreatedCount || 0, habits.length),
       goalsCreatedCount: Math.max(s.goalsCreatedCount || 0, goals.length),
-      // loginDays / firstLoginAt は s からそのまま引き継ぐ（別useEffectで更新済み）
       loginDays: s.loginDays || 0,
       firstLoginAt: profile.firstLoginAt ?? null,
     };
 
     TITLE_DEFINITIONS.forEach(t => {
-      // ✅ 修正: DB側(dbEarnedTitles)に含まれていないかで新規判定
       if (!dbEarnedTitles.includes(t.id) && t.check(correctedStats)) {
         newTitles.push(t.id);
         totalTitleBonus += t.bonusPoints;
@@ -559,27 +574,41 @@ export default function Home() {
     if (!sameTitles) {
       if (earnedAny) playCharing();
 
-      setEarnedTitles(newTitles);
-      // bonusPoints は「称号の合計」として上書き保存
-      await saveUserProfile(uid, {
-        earnedTitles: newTitles,
-        bonusPoints: totalTitleBonus
-      });
-      // ローカルも更新
-      setProfile(prev => ({
-        ...prev,
-        earnedTitles: newTitles,
-        bonusPoints: totalTitleBonus
-      }));
+      // ✅ 保存前にフラグをセット → subscribeProfileのonSnapshotが発火しても再実行しない
+      isSavingTitles.current = true;
+      try {
+        setEarnedTitles(newTitles);
+        // bonusPoints は「称号の合計」として上書き保存
+        await saveUserProfile(uid, {
+          earnedTitles: newTitles,
+          bonusPoints: totalTitleBonus
+        });
+        // ローカルも更新
+        setProfile(prev => ({
+          ...prev,
+          earnedTitles: newTitles,
+          bonusPoints: totalTitleBonus
+        }));
+      } finally {
+        // ✅ 保存完了後にフラグを解除
+        isSavingTitles.current = false;
+      }
     }
-  // ✅ 修正: earnedTitles(ローカルState)を依存から除外しループを防ぐ
-  //         profile.earnedTitles(DB値)だけを参照する
   }, [uid, isLoading, profile.stats, profile.earnedTitles, profile.firstLoginAt, totalPoint, habits.length, goals.length]);
 
   // 🏅 称号の自動判定と獲得
   useEffect(() => {
     handleAwardTitles();
   }, [handleAwardTitles]);
+
+  // 🔄 profile.earnedTitles (Firestoreから更新) → earnedTitles state に同期
+  // 称号保存中(isSavingTitles)のときはスキップして自分自身で設定した値を維持
+  useEffect(() => {
+    if (isSavingTitles.current) return;
+    if (Array.isArray(profile.earnedTitles)) {
+      setEarnedTitles(profile.earnedTitles);
+    }
+  }, [profile.earnedTitles]);
 
 
   // 🔹 利用制限チェック用
@@ -1099,7 +1128,7 @@ export default function Home() {
         {view === "title" && (
           <TitleView
             level={level}
-            earnedTitles={profile.earnedTitles || earnedTitles}
+            earnedTitles={earnedTitles}
             titles={TITLE_DEFINITIONS}
             isDarkMode={isDarkMode}
             toggleDarkMode={toggleDarkMode}
