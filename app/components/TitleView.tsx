@@ -22,8 +22,6 @@ export default function TitleView({
   toggleDarkMode,
 }: Props) {
   const t = useTranslations("Title");
-  const isPointTitleFlowDebugEnabled = true;
-  const pointTitleFlowDebugVersion = "pwa-debug-2026-07-05-1";
 
   const categoryNames: Record<string, string> = {
     royalty: t("categories.royalty"),
@@ -34,29 +32,6 @@ export default function TitleView({
     effort: t("categories.effort"),
     hidden: t("categories.hidden")
   };
-
-  React.useEffect(() => {
-    if (!isPointTitleFlowDebugEnabled) return;
-
-    const visibleByCategory = Object.keys(categoryNames).reduce<Record<string, string[]>>((acc, catId) => {
-      acc[catId] = titles
-        .filter(title => title.category === catId && earnedTitles.includes(title.id))
-        .map(title => title.id);
-      return acc;
-    }, {});
-
-    const knownTitleIds = new Set(titles.map(title => title.id));
-    const missingDefinitions = earnedTitles.filter(id => !knownTitleIds.has(id));
-
-    console.groupCollapsed("[PointTitleFlow] earnedTitles -> TitleView display");
-    console.log("debugVersion", pointTitleFlowDebugVersion);
-    console.log("nodeEnv", process.env.NODE_ENV);
-    console.log("earnedTitles(received)", earnedTitles);
-    console.log("visible title ids by category", visibleByCategory);
-    console.log("earned title ids missing from TITLE_DEFINITIONS", missingDefinitions);
-    console.log("all categories in TITLE_DEFINITIONS", Array.from(new Set(titles.map(title => title.category))));
-    console.groupEnd();
-  }, [earnedTitles, titles, categoryNames, isPointTitleFlowDebugEnabled, pointTitleFlowDebugVersion]);
 
   return (
     <div>

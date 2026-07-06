@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState } from "react";
 import {
   collection,
   onSnapshot,
@@ -45,8 +45,6 @@ import LanguageSwitcher from "@/app/components/LanguageSwitcher";
 
 export default function Home() {
   const isDev = process.env.NODE_ENV === "development";
-  const isPointTitleFlowDebugEnabled = true;
-  const pointTitleFlowDebugVersion = "pwa-debug-2026-07-05-1";
   const t = useTranslations();
   const th = useTranslations("Habit");
   const tc = useTranslations("Common");
@@ -78,15 +76,6 @@ export default function Home() {
   const [earnedTitles, setEarnedTitles] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isAnonymous, setIsAnonymous] = useState(false);
-
-  // 🔒 称号ループ防止フラグ
-  // isProfileLoaded: Firestoreから実際のプロフィールデータが届いたかどうか
-  // isSavingTitles: 称号保存処理中かどうか（再エントリー防止）
-  const isProfileLoaded = useRef(false);
-  const isSavingTitles = useRef(false);
-  // earnedTitlesRef: profile.earnedTitles を ref で追跡
-  // → useCallback 依存配列に含めると onSnapshot→再実行ループが発生するため ref で管理
-  const earnedTitlesRef = useRef<string[]>([]);
 
   const playCharing = () => {
     try {
@@ -151,26 +140,10 @@ export default function Home() {
   useEffect(() => {
     console.log("[ProfileSync] starting subscription for uid:", uid);
     setIsLoading(true);
-    // uidが変わったらリロード済みフラグをリセット
-    isProfileLoaded.current = false;
 
     const unsub = subscribeProfile(uid, async (data) => {
-      // 称号保存中に来たFirestoreのコールバックは、earnedTitlesだけをマージして終了
-      // （handleAwardTitlesの再実行はisSavingTitlesフラグで防ぐ）
       try {
         if (data) {
-          if (isPointTitleFlowDebugEnabled) {
-            console.groupCollapsed("[PointTitleFlow] Firestore -> profile raw");
-            console.log("debugVersion", pointTitleFlowDebugVersion);
-            console.log("nodeEnv", process.env.NODE_ENV);
-            console.log("uid", uid);
-            console.log("earnedTitles(raw)", data.earnedTitles);
-            console.log("bonusPoints(raw/titleBonusPoints source)", data.bonusPoints);
-            console.log("stats(raw)", data.stats);
-            console.log("totalPoints(raw legacy/profile)", data.totalPoints);
-            console.groupEnd();
-          }
-
           let lastLoginAt = data.lastLoginAt;
           if (uid) {
             try {
@@ -196,48 +169,19 @@ export default function Home() {
             lastLoginAt: lastLoginAt ?? null,
           };
 
-          if (isPointTitleFlowDebugEnabled) {
-            console.groupCollapsed("[PointTitleFlow] profile normalized");
-            console.log("debugVersion", pointTitleFlowDebugVersion);
-            console.log("profile.earnedTitles(normalized)", p.earnedTitles);
-            console.log("profile.bonusPoints(normalized/titleBonusPoints source)", p.bonusPoints);
-            console.log("profile.stats(normalized)", p.stats);
-            console.log("profile.totalPoints(normalized legacy/profile)", p.totalPoints);
-            console.groupEnd();
-          }
-
           setProfile(prev => {
             const merged = { ...prev, ...p };
             if (p.name === "" && prev.name !== "") merged.name = prev.name;
             if (p.gender === "" && prev.gender !== "") merged.gender = prev.gender;
             return merged;
           });
-          // earnedTitlesは常にFirestoreの最新値で同期（保存後のコールバックも含む）
           setEarnedTitles(p.earnedTitles);
-          if (isPointTitleFlowDebugEnabled) {
-            console.groupCollapsed("[PointTitleFlow] profile -> earnedTitles state");
-            console.log("debugVersion", pointTitleFlowDebugVersion);
-            console.log("setEarnedTitles(value)", p.earnedTitles);
-            console.groupEnd();
-          }
-          // ref も同期（handleAwardTitles で依存配列を使わずに参照するため）
-          earnedTitlesRef.current = p.earnedTitles;
-          if (isPointTitleFlowDebugEnabled) {
-            console.groupCollapsed("[PointTitleFlow] profile -> earnedTitles ref");
-            console.log("debugVersion", pointTitleFlowDebugVersion);
-            console.log("earnedTitlesRef.current(value)", earnedTitlesRef.current);
-            console.groupEnd();
-          }
-          // ✅ Firestoreから実際のデータが届いた → 称号判定を解禁
-          isProfileLoaded.current = true;
         } else {
           if (uid) {
             const p = await getUserProfile(uid);
             if (p) {
               setProfile(p);
               setEarnedTitles(p.earnedTitles);
-              earnedTitlesRef.current = p.earnedTitles;
-              isProfileLoaded.current = true;
             }
           }
         }
@@ -265,25 +209,37 @@ export default function Home() {
       }));
       setGoals(formatted);
 
-      // 🔹 統計データの整合性チェック: goalsAchievedCount のみ補正する
-      // ✅ 修正: bonusPoints は称号専用フィールドのため、ここでは絶対に触らない
-      // (ここで bonusPoints を変更すると称号ボーナスが消えてリロード時に再獲得ループが起きる)
+      // 🔹 統計データの整合性チェック (既存ユーザーのデータ移行用)
       if (profile.uid && !isLoading) {
         const achievedCount = formatted.filter(g => g.done).length;
         const currentCount = profile.stats?.goalsAchievedCount || 0;
 
+        // 実際の達成数と統計がズレていたら修正
         if (achievedCount !== currentCount) {
           console.log(`[StatsCorrection] Fixing goalsAchievedCount: ${currentCount} -> ${achievedCount}`);
+
+          // 差分個数 × 100pt を加算（減算）
+          const diffCount = achievedCount - currentCount;
+          const currentBonus = profile.bonusPoints || 0;
+          const newBonus = Math.max(0, currentBonus + (diffCount * 100));
+
           const newStats = { ...(profile.stats || {}), goalsAchievedCount: achievedCount };
-          // bonusPoints は変更しない。称号ボーナスは handleAwardTitles が管理する
-          saveUserProfile(uid, { stats: newStats });
-          setProfile(prev => ({ ...prev, stats: newStats }));
+
+          saveUserProfile(uid, {
+            stats: newStats,
+            bonusPoints: newBonus
+          });
+          setProfile(prev => ({
+            ...prev,
+            stats: newStats,
+            bonusPoints: newBonus
+          }));
         }
       }
     });
 
     return () => unsub();
-  }, [uid, profile.uid, profile.stats, isLoading]);
+  }, [uid, profile.uid, profile.stats, profile.bonusPoints, isLoading]);
 
 
 
@@ -480,8 +436,27 @@ export default function Home() {
     const h = habits.find(h => h.id === habitId);
     if (!h) return;
 
-    const result = calcToggleHabit(h, activeHabitDate, todayStr, yesterdayStr);
+    const result = calcToggleHabit(
+      h,
+      activeHabitDate,
+      todayStr,
+      yesterdayStr,
+      profile.stats?.earnedHabitStreakBonuses ?? []
+    );
     await updateHabitFields(uid, h.id, result.fields);
+
+    if (result.earnedHabitStreakBonus) {
+      const newStats = {
+        ...(profile.stats || {}),
+        earnedHabitStreakBonuses: result.earnedHabitStreakBonus.earnedBonuses,
+      };
+
+      await saveUserProfile(uid, { stats: newStats });
+      setProfile(prev => ({
+        ...prev,
+        stats: newStats,
+      }));
+    }
 
     if (result.alertMessage) alert(result.alertMessage);
   };
@@ -544,147 +519,64 @@ export default function Home() {
 
   const level = Math.floor(totalPoint / 100) + 1;
 
-  useEffect(() => {
-    if (!isPointTitleFlowDebugEnabled) return;
-    console.groupCollapsed("[PointTitleFlow] point calculation -> display");
-    console.log("debugVersion", pointTitleFlowDebugVersion);
-    console.log("nodeEnv", process.env.NODE_ENV);
-    console.log("habitPoints(read from habits[].point)", habitPoints);
-    console.log("goalBonusPoints(calculated from done goals)", goalBonusPoints);
-    console.log("titleBonusPoints(read from profile.bonusPoints)", titleBonusPoints);
-    console.log("totalPoint(displayed)", totalPoint);
-    console.log("level(displayed)", level);
-    console.log("habits count", habits.length);
-    console.log("done goals count", goals.filter(g => g.done).length);
-    console.log("profile.bonusPoints(source)", profile.bonusPoints);
-    console.log("earnedTitles state(display source for TitleView)", earnedTitles);
-    console.log("earnedTitles ref(award source)", earnedTitlesRef.current);
-    console.groupEnd();
-  }, [isPointTitleFlowDebugEnabled, pointTitleFlowDebugVersion, habitPoints, goalBonusPoints, titleBonusPoints, totalPoint, level, habits.length, goals, profile.bonusPoints, earnedTitles]);
-
   // 🏅 称号獲得処理
-  const handleAwardTitles = useCallback(async () => {
-    // ガード: uid未設定 / ロード中 / プロフィール未受信 / 保存中
+  const handleAwardTitles = async () => {
     if (!uid || isLoading) return;
-    if (!isProfileLoaded.current) return;
-    if (isSavingTitles.current) return;
-
     const s = profile.stats || {};
-
-    // ✅ earnedTitles は ref から読む（依存配列に含めるとonSnapshot→再実行ループが発生する）
-    const dbEarnedTitles: string[] = [...earnedTitlesRef.current];
-    const newTitles: string[] = [...dbEarnedTitles];
+    const newTitles: string[] = [...earnedTitles];
     let totalTitleBonus = 0;
 
-    // 既存の称号ポイントを再計算
+    // 既存の称号のポイントも再計算（整合性確保）
     TITLE_DEFINITIONS.forEach(t => {
-      if (dbEarnedTitles.includes(t.id)) {
+      if (earnedTitles.includes(t.id)) {
         totalTitleBonus += t.bonusPoints;
       }
     });
 
     let earnedAny = false;
+    let newBonusAdded = 0;
 
+    // 統計の自動補正 (habitsCreatedCount / goalsCreatedCount)
+    // 実際のドキュメント数と stats がズレている場合があるため、称号判定用に補正したものを使う
     const correctedStats = {
       ...s,
       totalPoints: totalPoint,
       habitsCreatedCount: Math.max(s.habitsCreatedCount || 0, habits.length),
       goalsCreatedCount: Math.max(s.goalsCreatedCount || 0, goals.length),
-      loginDays: s.loginDays || 0,
-      firstLoginAt: profile.firstLoginAt ?? null,
     };
 
-    if (isPointTitleFlowDebugEnabled) {
-      console.groupCollapsed("[PointTitleFlow] title award check input");
-      console.log("debugVersion", pointTitleFlowDebugVersion);
-      console.log("dbEarnedTitles(read from ref)", dbEarnedTitles);
-      console.log("existingTitleBonus(recalculated from dbEarnedTitles)", totalTitleBonus);
-      console.log("correctedStats(used by title checks)", correctedStats);
-      console.log("totalPoint passed into checks", totalPoint);
-      console.groupEnd();
-    }
-
     TITLE_DEFINITIONS.forEach(t => {
-      if (!dbEarnedTitles.includes(t.id) && t.check(correctedStats)) {
+      if (!newTitles.includes(t.id) && t.check(correctedStats)) {
         newTitles.push(t.id);
         totalTitleBonus += t.bonusPoints;
+        newBonusAdded += t.bonusPoints;
         earnedAny = true;
         alert(`🏅 新しい称号を獲得！\n「${t.name}」\nボーナス: +${t.bonusPoints} pt`);
       }
     });
 
-    // DB側と変わりがない場合はスキップ
+    // 称号ボーナスが現在のDB値と異なる、または新しい称号がある場合に更新
     const sameTitles =
-      JSON.stringify(newTitles.slice().sort()) ===
-      JSON.stringify(dbEarnedTitles.slice().sort());
-
-    if (isPointTitleFlowDebugEnabled) {
-      console.groupCollapsed("[PointTitleFlow] title award check result");
-      console.log("debugVersion", pointTitleFlowDebugVersion);
-      console.log("newTitles(calculated)", newTitles);
-      console.log("sameTitles", sameTitles);
-      console.log("earnedAny", earnedAny);
-      console.log("totalTitleBonus(calculated)", totalTitleBonus);
-      console.groupEnd();
-    }
+      JSON.stringify(newTitles.sort()) ===
+      JSON.stringify((profile.earnedTitles || []).sort());
 
     if (!sameTitles) {
       if (earnedAny) playCharing();
 
-      // 保存前にフラグをセット（onSnapshot が来ても再実行しない）
-      isSavingTitles.current = true;
-      // ref も先に更新（次の onSnapshot で古い値を読まないように）
-      earnedTitlesRef.current = newTitles;
-      try {
-        setEarnedTitles(newTitles);
-        if (isPointTitleFlowDebugEnabled) {
-          console.groupCollapsed("[PointTitleFlow] saving title result");
-          console.log("debugVersion", pointTitleFlowDebugVersion);
-          console.log("saveUserProfile.earnedTitles", newTitles);
-          console.log("saveUserProfile.bonusPoints", totalTitleBonus);
-          console.groupEnd();
-        }
-        await saveUserProfile(uid, {
-          earnedTitles: newTitles,
-          bonusPoints: totalTitleBonus
-        });
-        setProfile(prev => ({
-          ...prev,
-          earnedTitles: newTitles,
-          bonusPoints: totalTitleBonus
-        }));
-      } catch (e) {
-        // 失敗した場合は ref を元に戻す
-        earnedTitlesRef.current = dbEarnedTitles;
-        console.error("[handleAwardTitles] save failed:", e);
-      } finally {
-        isSavingTitles.current = false;
-      }
+      setEarnedTitles(newTitles);
+      // bonusPoints は「称号の合計」として上書き保存
+      await saveUserProfile(uid, {
+        earnedTitles: newTitles,
+        bonusPoints: totalTitleBonus
+      });
+      // ローカルも更新
+      setProfile(prev => ({
+        ...prev,
+        earnedTitles: newTitles,
+        bonusPoints: totalTitleBonus
+      }));
     }
-  // ✅ profile.earnedTitles を依存配列から除外（ref で管理するためループしない）
-  }, [uid, isLoading, profile.stats, profile.firstLoginAt, totalPoint, habits.length, goals.length, isPointTitleFlowDebugEnabled, pointTitleFlowDebugVersion]);
-
-  // 🏅 称号の自動判定と獲得
-  useEffect(() => {
-    handleAwardTitles();
-  }, [handleAwardTitles]);
-
-  // 🔄 profile.earnedTitles が変化したら ref と state を同期
-  // （isSavingTitles 中は自分の保存なので ref は既に更新済み、スキップ）
-  useEffect(() => {
-    if (isSavingTitles.current) return;
-    if (Array.isArray(profile.earnedTitles)) {
-      earnedTitlesRef.current = profile.earnedTitles;
-      setEarnedTitles(profile.earnedTitles);
-      if (isPointTitleFlowDebugEnabled) {
-        console.groupCollapsed("[PointTitleFlow] profile.earnedTitles -> state/ref sync");
-        console.log("debugVersion", pointTitleFlowDebugVersion);
-        console.log("profile.earnedTitles", profile.earnedTitles);
-        console.log("earnedTitlesRef.current", earnedTitlesRef.current);
-        console.groupEnd();
-      }
-    }
-  }, [profile.earnedTitles, isPointTitleFlowDebugEnabled, pointTitleFlowDebugVersion]);
+  };
 
 
   // 🔹 利用制限チェック用
@@ -792,6 +684,7 @@ export default function Home() {
 
       const firstLoginAt = profile.firstLoginAt || new Date();
       saveUserProfile(uid, { stats: newStats, firstLoginAt });
+      handleAwardTitles();
     }
   }, [uid, yesterdayStr, isLoading]);
 
